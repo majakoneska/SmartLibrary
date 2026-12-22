@@ -1,0 +1,259 @@
+package mk.smartlibrary.server;
+
+import com.fasterxml.jackson.databind.ObjectMapper;
+import mk.smartlibrary.common.LibraryMessage;
+import mk.smartlibrary.common.MessageType;
+
+import org.springframework.amqp.rabbit.annotation.RabbitListener;
+import org.springframework.amqp.rabbit.core.RabbitTemplate;
+import org.springframework.amqp.core.Message;
+import org.springframework.amqp.core.MessageProperties;
+import org.springframework.amqp.core.MessageDeliveryMode;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.util.Map;
+import java.util.UUID;
+
+@Component
+public class MessageHandler {
+
+    private final LibraryService service;
+    private final RabbitTemplate rabbitTemplate;
+    private final TransferHandler transferHandler;
+    private final ObjectMapper mapper = new ObjectMapper();
+
+    @Value("${library.id}")
+    private int libraryId;
+
+    public MessageHandler(
+            LibraryService service,
+            RabbitTemplate rabbitTemplate,
+            TransferHandler transferHandler) {
+
+        this.service = service;
+        this.rabbitTemplate = rabbitTemplate;
+        this.transferHandler = transferHandler;
+    }
+
+    @RabbitListener(queues = "#{requestQueue.name}")
+    public void handleRequest(Message incoming)
+            throws Exception {
+
+        LibraryMessage request = mapper.readValue(
+                incoming.getBody(),
+                LibraryMessage.class
+        );
+
+        Map<String, Object> payload = request.payload();
+
+        MessageType responseType;
+        Map<String, Object> result;
+
+        switch (request.type()) {
+
+            case LOGIN_REQUEST -> {
+                responseType = MessageType.LOGIN_RESPONSE;
+                result = Map.of(
+                        "users",
+                        service.login(text(payload, "username"))
+                );
+            }
+
+            case SEARCH_BOOK -> {
+                responseType = MessageType.SEARCH_RESULT;
+                result = Map.of(
+                        "books",
+                        service.searchBooks(
+                                text(payload, "title"),
+                                text(payload, "author"),
+                                text(payload, "category")
+                        )
+                );
+            }
+
+            case RESERVE_BOOK -> {
+                responseType =
+                        MessageType.RESERVATION_RESPONSE;
+
+                result = service.reserveBook(
+                        number(payload, "bookId"),
+                        text(payload, "username")
+                );
+            }
+
+            case BORROW_BOOK -> {
+                responseType = MessageType.BORROW_RESPONSE;
+
+                result = service.borrowBook(
+                        number(payload, "copyId"),
+                        text(payload, "username")
+                );
+            }
+
+            case RETURN_BOOK -> {
+                responseType = MessageType.RETURN_RESPONSE;
+
+                result = service.returnBook(
+                        number(payload, "copyId"),
+                        text(payload, "username")
+                );
+            }
+
+            case JOIN_WAITING_LIST -> {
+                responseType =
+                        MessageType.WAITING_LIST_RESPONSE;
+
+                result = service.joinWaitingList(
+                        number(payload, "bookId"),
+                        text(payload, "username")
+                );
+            }
+
+            case GET_NOTIFICATIONS -> {
+                responseType = MessageType.NOTIFICATION;
+
+                result = Map.of(
+                        "notifications",
+                        service.getNotifications(
+                                text(payload, "username")
+                        )
+                );
+            }
+            case TRANSFER_REQUEST -> {
+
+                long bookId = number(payload, "bookId");
+
+                int sourceLibrary = libraryId == 1 ? 2 : 1;
+
+                String username = text(payload, "username");
+
+                String requestId = request.messageId();
+
+                result = service.createTransfer(
+                        requestId,
+                        bookId,
+                        sourceLibrary,
+                        libraryId,
+                        username
+                );
+
+                LibraryMessage event = new LibraryMessage(
+                        UUID.randomUUID().toString(),
+                        request.correlationId(),
+                        MessageType.TRANSFER_REQUEST,
+                        null,
+                        Map.of(
+                                "requestId", requestId,
+                                "bookId", bookId,
+                                "requesterLibrary", libraryId,
+                                "username", username
+                        )
+                );
+
+                transferHandler.sendEvent(sourceLibrary, event);
+
+                responseType = MessageType.TRANSFER_REQUEST;
+            }
+            case ADD_BOOK -> {
+
+                responseType = MessageType.ADD_BOOK_RESPONSE;
+
+                result = service.addBook(
+                        text(payload, "username"),
+                        text(payload, "title"),
+                        text(payload, "author"),
+                        text(payload, "category"),
+                        Double.parseDouble(text(payload, "price")),
+                        Integer.parseInt(text(payload, "copies"))
+                );
+            }
+            case COMPARE_PRICES -> {
+                responseType = MessageType.PRICE_RESULT;
+
+                result = Map.of(
+                        "libraryId", libraryId,
+                        "prices",
+                        service.comparePrices(
+                                text(payload, "title")
+                        )
+                );
+            }
+
+            default -> {
+                responseType = MessageType.ERROR;
+
+                result = Map.of(
+                        "success", false,
+                        "message", "Unsupported request"
+                );
+            }
+        }
+
+        sendResponse(request, responseType, result);
+    }
+
+    private void sendResponse(
+            LibraryMessage request,
+            MessageType responseType,
+            Map<String, Object> payload)
+            throws Exception {
+
+        if (request.replyTo() == null
+                || request.replyTo().isBlank()) {
+            return;
+        }
+
+        LibraryMessage response = new LibraryMessage(
+                UUID.randomUUID().toString(),
+                request.correlationId(),
+                responseType,
+                null,
+                payload
+        );
+
+        MessageProperties properties =
+                new MessageProperties();
+
+        properties.setContentType("application/json");
+        properties.setContentEncoding("UTF-8");
+
+        properties.setMessageId(response.messageId());
+        properties.setCorrelationId(
+                response.correlationId()
+        );
+
+        properties.setDeliveryMode(
+                MessageDeliveryMode.PERSISTENT
+        );
+
+        Message outgoing = new Message(
+                mapper.writeValueAsBytes(response),
+                properties
+        );
+
+        rabbitTemplate.send(
+                "",
+                request.replyTo(),
+                outgoing
+        );
+    }
+
+    private String text(
+            Map<String, Object> payload,
+            String key) {
+
+        Object value = payload.get(key);
+
+        return value == null ? "" : value.toString();
+    }
+
+    private long number(
+            Map<String, Object> payload,
+            String key) {
+
+        return Long.parseLong(
+                payload.get(key).toString()
+        );
+    }
+}
