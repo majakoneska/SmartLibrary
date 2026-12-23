@@ -27,6 +27,7 @@ public class ClientApplication extends Application {
     private final TextField categoryField = new TextField();
     private final TextField bookIdField = new TextField();
     private final TextField copyIdField = new TextField();
+    private final TextField transferIdField = new TextField();
 
     private final TextArea outputArea = new TextArea();
 
@@ -53,6 +54,8 @@ public class ClientApplication extends Application {
         categoryField.setPromptText("Category");
         bookIdField.setPromptText("Book ID");
         copyIdField.setPromptText("Copy ID");
+        transferIdField.setPromptText("Transfer Request ID");
+        transferIdField.setPrefColumnCount(30);
 
         Label heading = new Label("SMART LIBRARY");
 
@@ -71,6 +74,7 @@ public class ClientApplication extends Application {
         Button notificationButton = new Button("Notifications");
         Button pricesButton = new Button("Compare Prices");
         Button transferButton = new Button("Request Transfer");
+        Button confirmTransferButton = new Button("Confirm Transfer");
         Button addBookButton = new Button("Add Book");
         Button clearButton = new Button("Clear Results");
 
@@ -152,6 +156,24 @@ public class ClientApplication extends Application {
                         "username", usernameField.getText()
                 ))
         );
+        confirmTransferButton.setOnAction(e -> {
+
+            String requestId = transferIdField.getText().trim();
+
+            if (requestId.isEmpty()) {
+
+                outputArea.appendText(
+                        "ERROR: Enter Transfer Request ID.\n"
+                );
+
+                return;
+            }
+
+            send(MessageType.CONFIRM_TRANSFER, Map.of(
+                    "requestId", requestId,
+                    "username", usernameField.getText()
+            ));
+        });
         addBookButton.setOnAction(e -> {
 
             Dialog<ButtonType> dialog = new Dialog<>();
@@ -256,6 +278,10 @@ public class ClientApplication extends Application {
 
         form.add(new Label("Copy ID:"), 0, 6);
         form.add(copyIdField, 1, 6);
+
+        form.add(new Label("Transfer ID:"), 0, 7);
+        form.add(transferIdField, 1, 7);
+        form.add(confirmTransferButton, 2, 7);
 
         FlowPane actions = new FlowPane(10, 10);
 

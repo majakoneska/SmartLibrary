@@ -75,3 +75,31 @@ CREATE TABLE IF NOT EXISTS processed_messages (
                                                   message_id VARCHAR(100) PRIMARY KEY,
     processed_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
+-- OUTGOING BOOK TRANSFERS
+CREATE TABLE IF NOT EXISTS outgoing_transfers (
+                                                  request_id VARCHAR(100) PRIMARY KEY,
+    requester_library INTEGER NOT NULL,
+    requester_book_id BIGINT NOT NULL,
+    username VARCHAR(100) NOT NULL,
+    copy_id BIGINT REFERENCES book_copies(id),
+    status VARCHAR(30) NOT NULL DEFAULT 'PENDING',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+    );
+
+-- PREVENT DOUBLE TRANSFER OF THE SAME COPY
+CREATE UNIQUE INDEX IF NOT EXISTS unique_active_transfer
+    ON outgoing_transfers(copy_id)
+    WHERE status = 'APPROVED';
+
+-- STORE THE SOURCE COPY ID IN THE RECEIVING LIBRARY
+ALTER TABLE transfers
+    ADD COLUMN IF NOT EXISTS source_copy_id BIGINT;
+-- STORE THE RECEIVED COPY
+ALTER TABLE transfers
+    ADD COLUMN IF NOT EXISTS received_copy_id
+    BIGINT REFERENCES book_copies(id);
+
+-- PREVENT DUPLICATE RECEIVED COPIES
+CREATE UNIQUE INDEX IF NOT EXISTS unique_received_transfer_copy
+    ON transfers(received_copy_id)
+    WHERE received_copy_id IS NOT NULL;

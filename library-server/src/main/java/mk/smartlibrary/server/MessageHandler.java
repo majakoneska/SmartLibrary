@@ -73,13 +73,24 @@ public class MessageHandler {
             }
 
             case RESERVE_BOOK -> {
-                responseType =
-                        MessageType.RESERVATION_RESPONSE;
 
-                result = service.reserveBook(
-                        number(payload, "bookId"),
-                        text(payload, "username")
-                );
+                long bookId = number(payload, "bookId");
+                String username = text(payload, "username");
+
+                responseType = MessageType.RESERVATION_RESPONSE;
+
+                result = service.reserveBook(bookId, username);
+
+                if ("NO_AVAILABLE_COPIES".equals(result.get("reason"))) {
+
+                    result = requestTransfer(
+                            request,
+                            bookId,
+                            username
+                    );
+
+                    responseType = MessageType.TRANSFER_REQUEST;
+                }
             }
 
             case BORROW_BOOK -> {
@@ -122,38 +133,53 @@ public class MessageHandler {
             }
             case TRANSFER_REQUEST -> {
 
-                long bookId = number(payload, "bookId");
+                responseType = MessageType.TRANSFER_REQUEST;
 
-                int sourceLibrary = libraryId == 1 ? 2 : 1;
+                result = requestTransfer(
+                        request,
+                        number(payload, "bookId"),
+                        text(payload, "username")
+                );
+            }
+            case CONFIRM_TRANSFER -> {
 
+                responseType = MessageType.CONFIRM_TRANSFER_RESPONSE;
+
+                String requestId = text(payload, "requestId");
                 String username = text(payload, "username");
 
-                String requestId = request.messageId();
-
-                result = service.createTransfer(
+                result = service.confirmTransfer(
                         requestId,
-                        bookId,
-                        sourceLibrary,
-                        libraryId,
                         username
                 );
 
-                LibraryMessage event = new LibraryMessage(
-                        UUID.randomUUID().toString(),
-                        request.correlationId(),
-                        MessageType.TRANSFER_REQUEST,
-                        null,
-                        Map.of(
-                                "requestId", requestId,
-                                "bookId", bookId,
-                                "requesterLibrary", libraryId,
-                                "username", username
-                        )
-                );
+                if (Boolean.TRUE.equals(result.get("success"))
+                        && "COMPLETION_PENDING".equals(result.get("status"))) {
 
-                transferHandler.sendEvent(sourceLibrary, event);
+                    int sourceLibrary =
+                            ((Number) result.get("sourceLibrary")).intValue();
 
-                responseType = MessageType.TRANSFER_REQUEST;
+                    long sourceCopyId =
+                            ((Number) result.get("sourceCopyId")).longValue();
+
+                    LibraryMessage event = new LibraryMessage(
+                            UUID.randomUUID().toString(),
+                            request.correlationId(),
+                            MessageType.TRANSFER_COMPLETE_REQUEST,
+                            null,
+                            Map.of(
+                                    "requestId", requestId,
+                                    "requesterLibrary", libraryId,
+                                    "sourceCopyId", sourceCopyId
+                            )
+                    );
+
+                    transferHandler.sendEvent(sourceLibrary, event);
+
+                    System.out.println(
+                            "Transfer completion requested: " + requestId
+                    );
+                }
             }
             case ADD_BOOK -> {
 
@@ -192,7 +218,66 @@ public class MessageHandler {
 
         sendResponse(request, responseType, result);
     }
+    private Map<String, Object> requestTransfer(
+            LibraryMessage request,
+            long bookId,
+            String username) throws Exception {
 
+        if (service.login(username).isEmpty()) {
+            return Map.of(
+                    "success", false,
+                    "message", "User not found"
+            );
+        }
+
+        var books = service.getBookIdentity(bookId);
+
+        if (books.isEmpty()) {
+            return Map.of(
+                    "success", false,
+                    "message", "Book not found"
+            );
+        }
+
+        Map<String, Object> book = books.getFirst();
+
+        int sourceLibrary = libraryId == 1 ? 2 : 1;
+        String requestId = request.messageId();
+
+        Map<String, Object> result = service.createTransfer(
+                requestId,
+                bookId,
+                sourceLibrary,
+                libraryId,
+                username
+        );
+
+        LibraryMessage event = new LibraryMessage(
+                UUID.randomUUID().toString(),
+                request.correlationId(),
+                MessageType.TRANSFER_REQUEST,
+                null,
+                Map.of(
+                        "requestId", requestId,
+                        "bookId", bookId,
+                        "title", book.get("title"),
+                        "author", book.get("author"),
+                        "requesterLibrary", libraryId,
+                        "username", username
+                )
+        );
+
+        transferHandler.sendEvent(sourceLibrary, event);
+
+        System.out.println(
+                "Transfer requested from Library "
+                        + sourceLibrary
+                        + " to Library "
+                        + libraryId
+        );
+
+        return result;
+    }
     private void sendResponse(
             LibraryMessage request,
             MessageType responseType,
