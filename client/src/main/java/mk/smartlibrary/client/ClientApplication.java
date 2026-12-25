@@ -13,9 +13,14 @@ import java.util.List;
 import mk.smartlibrary.common.MessageType;
 
 import java.util.Map;
+import java.util.HashMap;
 
 public class ClientApplication extends Application {
+    private final PasswordField passwordField = new PasswordField();
 
+    private String sessionToken;
+
+    private String loggedInRole;
     private RabbitMQClient client;
     private String loggedInUsername;
     private Integer loggedInLibrary;
@@ -51,18 +56,15 @@ public class ClientApplication extends Application {
         libraryBox.setValue(1);
         usernameField.textProperty().addListener(
                 (obs, oldValue, newValue) -> {
-                    loggedInUsername = null;
-                    loggedInLibrary = null;
+                    logoutCurrentSession();
                 }
         );
 
         libraryBox.valueProperty().addListener(
                 (obs, oldValue, newValue) -> {
-                    loggedInUsername = null;
-                    loggedInLibrary = null;
+                    logoutCurrentSession();
                 }
         );
-
         titleField.setPromptText("Book title");
         authorField.setPromptText("Author");
         categoryField.setPromptText("Category");
@@ -80,6 +82,8 @@ public class ClientApplication extends Application {
                 """);
 
         Button loginButton = new Button("Login");
+        Button logoutButton = new Button("Logout");
+        Button registerButton = new Button("Register");
         Button searchButton = new Button("Search");
         Button reserveButton = new Button("Reserve");
         Button borrowButton = new Button("Borrow");
@@ -90,14 +94,34 @@ public class ClientApplication extends Application {
         Button transferButton = new Button("Request Transfer");
         Button confirmTransferButton = new Button("Confirm Transfer");
         Button addBookButton = new Button("Add Book");
+        Button myReservationsButton = new Button("My Reservations");
+        Button myLoansButton = new Button("My Loans");
         Button clearButton = new Button("Clear Results");
 
-        loginButton.setOnAction(e ->
-                send(MessageType.LOGIN_REQUEST, Map.of(
-                        "username", usernameField.getText()
-                ))
-        );
+        loginButton.setOnAction(e -> {
 
+            if (usernameField.getText().isBlank()
+                    || passwordField.getText().isBlank()) {
+
+                outputArea.appendText(
+                        "Enter username and password.\n"
+                );
+
+                return;
+            }
+
+            send(
+                    MessageType.LOGIN_REQUEST,
+                    Map.of(
+                            "username", usernameField.getText(),
+                            "password", passwordField.getText()
+                    )
+            );
+
+            passwordField.clear();
+        });
+        logoutButton.setOnAction(e -> logoutCurrentSession());
+        registerButton.setOnAction(e -> showRegisterDialog());
         searchButton.setOnAction(e ->
                 send(MessageType.SEARCH_BOOK, Map.of(
                         "title", titleField.getText(),
@@ -261,19 +285,52 @@ public class ClientApplication extends Application {
                 }
             });
         });
+        myReservationsButton.setOnAction(e -> {
+
+            if (loggedInUsername == null) {
+                outputArea.appendText(
+                        "Please login first.\n"
+                );
+                return;
+            }
+
+            send(MessageType.GET_MY_RESERVATIONS, Map.of(
+                    "username", loggedInUsername
+            ));
+        });
+
+        myLoansButton.setOnAction(e -> {
+
+            if (loggedInUsername == null) {
+                outputArea.appendText(
+                        "Please login first.\n"
+                );
+                return;
+            }
+
+            send(MessageType.GET_MY_LOANS, Map.of(
+                    "username", loggedInUsername
+            ));
+        });
+
         clearButton.setOnAction(e -> outputArea.clear());
 
         GridPane form = new GridPane();
 
         form.setHgap(10);
         form.setVgap(10);
+        passwordField.setPromptText("Enter password");
 
+        form.add(new Label("Password:"), 0, 8);
+        form.add(passwordField, 1, 8);
         form.add(new Label("Library:"), 0, 0);
         form.add(libraryBox, 1, 0);
 
         form.add(new Label("Username:"), 0, 1);
         form.add(usernameField, 1, 1);
-        form.add(loginButton, 2, 1);
+        form.add(loginButton, 2, 8);
+        form.add(logoutButton, 3, 8);
+        form.add(registerButton, 4, 8);
 
         form.add(new Label("Title:"), 0, 2);
         form.add(titleField, 1, 2);
@@ -307,6 +364,8 @@ public class ClientApplication extends Application {
                 pricesButton,
                 transferButton,
                 addBookButton,
+                myReservationsButton,
+                myLoansButton,
                 clearButton
         );
 
@@ -346,28 +405,51 @@ public class ClientApplication extends Application {
 
             loggedInUsername = null;
             loggedInLibrary = null;
+            loggedInRole = null;
+            sessionToken = null;
 
-            if (payload.get("users") instanceof List<?> users
+            if (Boolean.TRUE.equals(payload.get("success"))
+                    && payload.get("users") instanceof List<?> users
                     && !users.isEmpty()
                     && payload.get("libraryId") instanceof Number id
-                    && usernameField.getText().equals(
-                    payload.get("username"))
+                    && payload.get("sessionToken") instanceof String token
+                    && !token.isBlank()
+                    && usernameField.getText().equals(payload.get("username"))
                     && libraryBox.getValue().equals(id.intValue())) {
 
-                loggedInUsername =
-                        payload.get("username").toString();
+                loggedInUsername = payload.get("username").toString();
 
                 loggedInLibrary = id.intValue();
+
+                loggedInRole = payload.get("role").toString();
+
+                sessionToken = token;
+
+                outputArea.appendText(
+                        "\nLOGIN SUCCESSFUL\n"
+                                + "Username: " + loggedInUsername + "\n"
+                                + "Role: " + loggedInRole + "\n"
+                                + "Library: " + loggedInLibrary + "\n\n"
+                );
+
+            } else {
+
+                outputArea.appendText(
+                        "\nLOGIN FAILED\n"
+                                + "Invalid credentials or library selection.\n\n"
+                );
             }
+
+            return;
         }
 
         if (response.type() == MessageType.NOTIFICATION
                 && Boolean.TRUE.equals(payload.get("push"))) {
 
-            if (loggedInUsername == null
+            if (sessionToken == null
+                    || loggedInUsername == null
                     || loggedInLibrary == null
-                    || !loggedInUsername.equals(
-                    payload.get("username"))
+                    || !loggedInUsername.equals(payload.get("username"))
                     || !(payload.get("libraryId") instanceof Number id)
                     || loggedInLibrary.intValue() != id.intValue()) {
 
@@ -388,16 +470,165 @@ public class ClientApplication extends Application {
                         + payload + "\n\n"
         );
     }
+    private void showRegisterDialog() {
+
+        Dialog<ButtonType> dialog = new Dialog<>();
+
+        dialog.setTitle("Smart Library - Registration");
+
+        dialog.setHeaderText(
+                "Create a new user in Library " + libraryBox.getValue()
+        );
+
+        TextField newUsername = new TextField();
+
+        TextField fullName = new TextField();
+
+        PasswordField newPassword = new PasswordField();
+
+        PasswordField confirmPassword = new PasswordField();
+
+        GridPane registerForm = new GridPane();
+
+        registerForm.setHgap(10);
+        registerForm.setVgap(10);
+        registerForm.setPadding(new Insets(20));
+
+        registerForm.add(new Label("Username:"), 0, 0);
+        registerForm.add(newUsername, 1, 0);
+
+        registerForm.add(new Label("Full name:"), 0, 1);
+        registerForm.add(fullName, 1, 1);
+
+        registerForm.add(new Label("Password:"), 0, 2);
+        registerForm.add(newPassword, 1, 2);
+
+        registerForm.add(new Label("Confirm password:"), 0, 3);
+        registerForm.add(confirmPassword, 1, 3);
+
+        dialog.getDialogPane().setContent(registerForm);
+
+        dialog.getDialogPane().getButtonTypes().addAll(
+                ButtonType.OK,
+                ButtonType.CANCEL
+        );
+
+        dialog.showAndWait().ifPresent(result -> {
+
+            if (result == ButtonType.OK) {
+
+                String username = newUsername.getText().trim();
+                String name = fullName.getText().trim();
+                String password = newPassword.getText();
+
+                if (username.isBlank() || name.isBlank()) {
+
+                    outputArea.appendText(
+                            "ERROR: Complete all fields.\n"
+                    );
+
+                    return;
+                }
+
+                if (password.length() < 15
+                        || password.length() > 128) {
+
+                    outputArea.appendText(
+                            "ERROR: Password must contain 15-128 characters.\n"
+                    );
+
+                    return;
+                }
+
+                if (!password.equals(confirmPassword.getText())) {
+
+                    outputArea.appendText(
+                            "ERROR: Passwords do not match.\n"
+                    );
+
+                    return;
+                }
+
+                send(
+                        MessageType.REGISTER_REQUEST,
+                        Map.of(
+                                "username", username,
+                                "fullName", name,
+                                "password", password
+                        )
+                );
+            }
+        });
+
+        newPassword.clear();
+        confirmPassword.clear();
+    }
+    private void logoutCurrentSession() {
+
+        String token = sessionToken;
+        Integer library = loggedInLibrary;
+
+        sessionToken = null;
+        loggedInUsername = null;
+        loggedInLibrary = null;
+        loggedInRole = null;
+
+        if (token != null && library != null) {
+
+            try {
+
+                client.send(
+                        library,
+                        MessageType.LOGOUT_REQUEST,
+                        Map.of("sessionToken", token)
+                );
+
+                outputArea.clear();
+
+                outputArea.appendText(
+                        "Logout requested.\n"
+                );
+
+            } catch (Exception e) {
+
+                outputArea.clear();
+
+                outputArea.appendText(
+                        "Local session cleared. Server logout failed.\n"
+                );
+            }
+        }
+    }
     private void send(
             MessageType type,
             Map<String, Object> payload) {
 
         try {
 
+            Map<String, Object> data = new HashMap<>(payload);
+
+            if (type != MessageType.LOGIN_REQUEST
+                    && type != MessageType.REGISTER_REQUEST
+                    && type != MessageType.COMPARE_PRICES) {
+
+                if (sessionToken == null
+                        || loggedInLibrary == null
+                        || !loggedInLibrary.equals(libraryBox.getValue())) {
+
+                    outputArea.appendText(
+                            "Please login first.\n"
+                    );
+
+                    return;
+                }
+
+                data.put("sessionToken", sessionToken);
+            }
+
             client.send(
                     libraryBox.getValue(),
                     type,
-                    payload
+                    data
             );
 
             outputArea.appendText(
@@ -409,7 +640,7 @@ public class ClientApplication extends Application {
         } catch (Exception e) {
 
             outputArea.appendText(
-                    "ERROR: " + e.getMessage() + "\n"
+                    "Error: " + e.getMessage() + "\n"
             );
         }
     }
@@ -418,7 +649,11 @@ public class ClientApplication extends Application {
     public void stop() throws Exception {
 
         if (client != null) {
-            client.close();
+            try {
+                logoutCurrentSession();
+            } finally {
+                client.close();
+            }
         }
     }
 

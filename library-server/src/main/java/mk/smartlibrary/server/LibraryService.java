@@ -59,7 +59,51 @@ public class LibraryService {
                 "%" + category + "%"
         );
     }
+    // REGISTER USER
+    @Transactional
+    public Map<String, Object> registerUser(
+            String username,
+            String fullName,
+            String password) {
 
+        username = username.trim();
+        fullName = fullName.trim();
+
+        if (!username.matches("[a-zA-Z0-9_.-]{3,40}")
+                || fullName.isBlank()
+                || fullName.length() > 255
+                || password == null
+                || password.length() < 15
+                || password.length() > 128) {
+
+            return Map.of(
+                    "success", false,
+                    "message", "Invalid registration data"
+            );
+        }
+
+        String passwordHash = PasswordHasher.hash(password);
+
+        int inserted = jdbc.update("""
+            INSERT INTO users
+            (username, full_name, role, password_hash)
+            VALUES (?, ?, 'USER', ?)
+            ON CONFLICT (username) DO NOTHING
+            """, username, fullName, passwordHash);
+
+        if (inserted == 0) {
+
+            return Map.of(
+                    "success", false,
+                    "message", "Username already exists"
+            );
+        }
+
+        return Map.of(
+                "success", true,
+                "message", "Registration successful"
+        );
+    }
     // LOGIN
     public List<Map<String, Object>> login(String username) {
 
@@ -68,6 +112,44 @@ public class LibraryService {
                 FROM users
                 WHERE username = ?
                 """, username);
+    }
+    // AUTHENTICATE USER
+    public List<Map<String, Object>> authenticate(
+            String username, String password) {
+
+        if (password == null || password.length() > 128) {
+            return List.of();
+        }
+
+        List<Map<String, Object>> users =
+                jdbc.queryForList("""
+                    SELECT id, username, full_name,
+                           role, password_hash
+                    FROM users
+                    WHERE username = ?
+                    """, username);
+
+        if (users.isEmpty()) {
+            return List.of();
+        }
+
+        Map<String, Object> user = users.getFirst();
+
+        String storedHash =
+                (String) user.get("password_hash");
+
+        if (!PasswordHasher.verify(password, storedHash)) {
+            return List.of();
+        }
+
+        return List.of(
+                Map.of(
+                        "id", user.get("id"),
+                        "username", user.get("username"),
+                        "full_name", user.get("full_name"),
+                        "role", user.get("role")
+                )
+        );
     }
 
     // RESERVE BOOK
@@ -390,7 +472,43 @@ public class LibraryService {
                 ORDER BY created_at DESC
                 """, username);
     }
+    // GET MY RESERVATIONS
+    public List<Map<String, Object>> getMyReservations(
+            String username) {
 
+        return jdbc.queryForList("""
+            SELECT r.id AS reservation_id,
+                   b.title,
+                   b.author,
+                   c.id AS copy_id,
+                   r.status,
+                   r.created_at
+            FROM reservations r
+            JOIN book_copies c ON r.copy_id = c.id
+            JOIN books b ON c.book_id = b.id
+            WHERE r.username = ?
+            ORDER BY r.created_at DESC, r.id DESC
+            """, username);
+    }
+    // GET MY LOANS
+    public List<Map<String, Object>> getMyLoans(
+            String username) {
+
+        return jdbc.queryForList("""
+            SELECT l.id AS loan_id,
+                   b.title,
+                   b.author,
+                   c.id AS copy_id,
+                   l.status,
+                   l.borrowed_at,
+                   l.returned_at
+            FROM loans l
+            JOIN book_copies c ON l.copy_id = c.id
+            JOIN books b ON c.book_id = b.id
+            WHERE l.username = ?
+            ORDER BY l.borrowed_at DESC, l.id DESC
+            """, username);
+    }
     // GET BOOK PRICES
     public List<Map<String, Object>> comparePrices(
             String title) {

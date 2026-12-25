@@ -5,6 +5,12 @@ public enum MessageType {
     LOGIN_REQUEST,
     LOGIN_RESPONSE,
 
+    REGISTER_REQUEST,
+    REGISTER_RESPONSE,
+
+    LOGOUT_REQUEST,
+    LOGOUT_RESPONSE,
+
     SEARCH_BOOK,
     SEARCH_RESULT,
 
@@ -38,6 +44,12 @@ public enum MessageType {
 
     ADD_BOOK,
     ADD_BOOK_RESPONSE,
+
+    GET_MY_RESERVATIONS,
+    MY_RESERVATIONS_RESPONSE,
+
+    GET_MY_LOANS,
+    MY_LOANS_RESPONSE,
 
     ERROR
 }

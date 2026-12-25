@@ -125,3 +125,7 @@ WHERE id IN (
 CREATE UNIQUE INDEX IF NOT EXISTS unique_active_waiting
     ON waiting_list(book_id, username)
     WHERE status = 'WAITING';
+
+-- USER AUTHENTICATION
+ALTER TABLE users
+    ADD COLUMN IF NOT EXISTS password_hash VARCHAR(255);

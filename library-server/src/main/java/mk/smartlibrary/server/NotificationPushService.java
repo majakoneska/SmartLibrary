@@ -1,92 +1,69 @@
 package mk.smartlibrary.server;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
-
 import mk.smartlibrary.common.LibraryMessage;
 import mk.smartlibrary.common.MessageType;
-
 import org.springframework.amqp.core.Message;
 import org.springframework.amqp.core.MessageProperties;
 import org.springframework.amqp.rabbit.core.RabbitTemplate;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.event.TransactionPhase;
 import org.springframework.transaction.event.TransactionalEventListener;
+import org.springframework.transaction.event.TransactionPhase;
 
 import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 
 @Service
 public class NotificationPushService {
 
     private final RabbitTemplate rabbitTemplate;
+    private final SessionService sessionService;
     private final ObjectMapper mapper = new ObjectMapper();
-
-    private final Map<String, String> usersByQueue =
-            new ConcurrentHashMap<>();
 
     @Value("${library.id}")
     private int libraryId;
 
     public NotificationPushService(
-            RabbitTemplate rabbitTemplate) {
+            RabbitTemplate rabbitTemplate,
+            SessionService sessionService) {
 
         this.rabbitTemplate = rabbitTemplate;
-    }
-
-    public void registerLogin(
-            String replyQueue,
-            String username,
-            boolean successful) {
-
-        if (replyQueue == null
-                || !replyQueue.startsWith("client.reply.")) {
-            return;
-        }
-
-        usersByQueue.remove(replyQueue);
-
-        if (successful) {
-            usersByQueue.put(replyQueue, username);
-        }
+        this.sessionService = sessionService;
     }
 
     @TransactionalEventListener(
-            phase = TransactionPhase.AFTER_COMMIT)
+            phase = TransactionPhase.AFTER_COMMIT
+    )
     public void onNotification(NotificationEvent event) {
 
-        usersByQueue.forEach((queue, username) -> {
-
-            if (!username.equals(event.username())) {
-                return;
-            }
+        for (String queue :
+                sessionService.getActiveQueues(event.username())) {
 
             try {
 
-                String messageId =
-                        UUID.randomUUID().toString();
-
-                LibraryMessage notification =
-                        new LibraryMessage(
-                                messageId,
-                                messageId,
-                                MessageType.NOTIFICATION,
-                                null,
-                                Map.of(
-                                        "push", true,
-                                        "libraryId", libraryId,
-                                        "username", event.username(),
-                                        "message", event.message()
-                                )
-                        );
+                LibraryMessage notification = new LibraryMessage(
+                        UUID.randomUUID().toString(),
+                        UUID.randomUUID().toString(),
+                        MessageType.NOTIFICATION,
+                        null,
+                        Map.of(
+                                "push", true,
+                                "libraryId", libraryId,
+                                "username", event.username(),
+                                "message", event.message()
+                        )
+                );
 
                 MessageProperties properties =
                         new MessageProperties();
 
                 properties.setContentType("application/json");
                 properties.setContentEncoding("UTF-8");
-                properties.setMessageId(messageId);
+                properties.setMessageId(notification.messageId());
+                properties.setCorrelationId(
+                        notification.correlationId()
+                );
 
                 rabbitTemplate.send(
                         "",
@@ -97,17 +74,9 @@ public class NotificationPushService {
                         )
                 );
 
-                System.out.println(
-                        "Notification sent to " + username
-                );
-
             } catch (Exception e) {
-
-                System.out.println(
-                        "Notification push failed: "
-                                + e.getMessage()
-                );
+                e.printStackTrace();
             }
-        });
+        }
     }
 }

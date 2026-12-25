@@ -14,6 +14,7 @@ import org.springframework.stereotype.Component;
 
 import java.util.Map;
 import java.util.UUID;
+import java.util.HashMap;
 
 @Component
 public class MessageHandler {
@@ -21,7 +22,7 @@ public class MessageHandler {
     private final LibraryService service;
     private final RabbitTemplate rabbitTemplate;
     private final TransferHandler transferHandler;
-    private final NotificationPushService notificationPushService;
+    private final SessionService sessionService;
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Value("${library.id}")
@@ -31,12 +32,12 @@ public class MessageHandler {
             LibraryService service,
             RabbitTemplate rabbitTemplate,
             TransferHandler transferHandler,
-            NotificationPushService notificationPushService) {
+            SessionService sessionService) {
 
         this.service = service;
         this.rabbitTemplate = rabbitTemplate;
         this.transferHandler = transferHandler;
-        this.notificationPushService = notificationPushService;
+        this.sessionService = sessionService;
     }
 
     @RabbitListener(queues = "#{requestQueue.name}")
@@ -48,7 +49,54 @@ public class MessageHandler {
                 LibraryMessage.class
         );
 
-        Map<String, Object> payload = request.payload();
+        Map<String, Object> payload =
+                new HashMap<>(request.payload());
+
+        if (request.type() != MessageType.LOGIN_REQUEST
+                && request.type() != MessageType.REGISTER_REQUEST
+                && request.type() != MessageType.COMPARE_PRICES) {
+            var session = sessionService.getSession(
+                    text(payload, "sessionToken"),
+                    request.replyTo()
+            );
+
+            if (session.isEmpty()) {
+
+                sendResponse(
+                        request,
+                        MessageType.ERROR,
+                        Map.of(
+                                "success", false,
+                                "message", "Invalid session. Please login."
+                        )
+                );
+
+                return;
+            }
+
+            var authenticatedUser = session.get();
+
+            payload.put(
+                    "username",
+                    authenticatedUser.username()
+            );
+
+            if ((request.type() == MessageType.ADD_BOOK
+                    || request.type() == MessageType.CONFIRM_TRANSFER)
+                    && !"LIBRARIAN".equals(authenticatedUser.role())) {
+
+                sendResponse(
+                        request,
+                        MessageType.ERROR,
+                        Map.of(
+                                "success", false,
+                                "message", "Access denied"
+                        )
+                );
+
+                return;
+            }
+        }
 
         MessageType responseType;
         Map<String, Object> result;
@@ -58,21 +106,76 @@ public class MessageHandler {
             case LOGIN_REQUEST -> {
 
                 String username = text(payload, "username");
+                String password = text(payload, "password");
 
-                var users = service.login(username);
+                sessionService.invalidateQueue(request.replyTo());
 
-                notificationPushService.registerLogin(
-                        request.replyTo(),
+
+                var users = service.authenticate(
                         username,
-                        !users.isEmpty()
+                        password
                 );
 
                 responseType = MessageType.LOGIN_RESPONSE;
 
+                if (users.isEmpty()
+                        || request.replyTo() == null
+                        || !request.replyTo().startsWith("client.reply.")) {
+
+                    result = Map.of(
+                            "success", false,
+                            "users", users.isEmpty() ? users : java.util.List.of(),
+                            "message", "Login failed"
+                    );
+
+                } else {
+
+                    String role = users.getFirst()
+                            .get("role").toString();
+
+                    String token = sessionService.createSession(
+                            username,
+                            role,
+                            request.replyTo()
+                    );
+
+                    result = Map.of(
+                            "success", true,
+                            "users", users,
+                            "username", username,
+                            "libraryId", libraryId,
+                            "role", role,
+                            "sessionToken", token
+                    );
+                }
+            }
+
+            case REGISTER_REQUEST -> {
+
+                responseType = MessageType.REGISTER_RESPONSE;
+
+                result = service.registerUser(
+                        text(payload, "username"),
+                        text(payload, "fullName"),
+                        text(payload, "password")
+                );
+            }
+
+            case LOGOUT_REQUEST -> {
+
+                boolean success = sessionService.logout(
+                        text(payload, "sessionToken"),
+                        request.replyTo()
+                );
+
+
+                responseType = MessageType.LOGOUT_RESPONSE;
+
                 result = Map.of(
-                        "users", users,
-                        "libraryId", libraryId,
-                        "username", username
+                        "success", success,
+                        "message", success
+                                ? "Logout successful"
+                                : "Invalid session"
                 );
             }
 
@@ -208,6 +311,31 @@ public class MessageHandler {
                         text(payload, "category"),
                         Double.parseDouble(text(payload, "price")),
                         Integer.parseInt(text(payload, "copies"))
+                );
+            }
+            case GET_MY_RESERVATIONS -> {
+
+                responseType = MessageType.MY_RESERVATIONS_RESPONSE;
+
+                result = Map.of(
+                        "libraryId", libraryId,
+                        "reservations",
+                        service.getMyReservations(
+                                text(payload, "username")
+                        )
+                );
+            }
+
+            case GET_MY_LOANS -> {
+
+                responseType = MessageType.MY_LOANS_RESPONSE;
+
+                result = Map.of(
+                        "libraryId", libraryId,
+                        "loans",
+                        service.getMyLoans(
+                                text(payload, "username")
+                        )
                 );
             }
             case COMPARE_PRICES -> {
