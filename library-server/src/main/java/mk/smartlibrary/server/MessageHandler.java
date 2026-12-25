@@ -21,6 +21,7 @@ public class MessageHandler {
     private final LibraryService service;
     private final RabbitTemplate rabbitTemplate;
     private final TransferHandler transferHandler;
+    private final NotificationPushService notificationPushService;
     private final ObjectMapper mapper = new ObjectMapper();
 
     @Value("${library.id}")
@@ -29,11 +30,13 @@ public class MessageHandler {
     public MessageHandler(
             LibraryService service,
             RabbitTemplate rabbitTemplate,
-            TransferHandler transferHandler) {
+            TransferHandler transferHandler,
+            NotificationPushService notificationPushService) {
 
         this.service = service;
         this.rabbitTemplate = rabbitTemplate;
         this.transferHandler = transferHandler;
+        this.notificationPushService = notificationPushService;
     }
 
     @RabbitListener(queues = "#{requestQueue.name}")
@@ -53,10 +56,23 @@ public class MessageHandler {
         switch (request.type()) {
 
             case LOGIN_REQUEST -> {
+
+                String username = text(payload, "username");
+
+                var users = service.login(username);
+
+                notificationPushService.registerLogin(
+                        request.replyTo(),
+                        username,
+                        !users.isEmpty()
+                );
+
                 responseType = MessageType.LOGIN_RESPONSE;
+
                 result = Map.of(
-                        "users",
-                        service.login(text(payload, "username"))
+                        "users", users,
+                        "libraryId", libraryId,
+                        "username", username
                 );
             }
 

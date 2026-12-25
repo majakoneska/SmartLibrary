@@ -7,6 +7,8 @@ import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
 import javafx.stage.Stage;
+import mk.smartlibrary.common.LibraryMessage;
+import java.util.List;
 
 import mk.smartlibrary.common.MessageType;
 
@@ -15,6 +17,8 @@ import java.util.Map;
 public class ClientApplication extends Application {
 
     private RabbitMQClient client;
+    private String loggedInUsername;
+    private Integer loggedInLibrary;
 
     private final ComboBox<Integer> libraryBox =
             new ComboBox<>();
@@ -39,15 +43,25 @@ public class ClientApplication extends Application {
 
         client = new RabbitMQClient(response ->
                 Platform.runLater(() ->
-                        outputArea.appendText(
-                                response.type() + "\n"
-                                        + response.payload() + "\n\n"
-                        )
+                        handleResponse(response)
                 )
         );
 
         libraryBox.getItems().addAll(1, 2);
         libraryBox.setValue(1);
+        usernameField.textProperty().addListener(
+                (obs, oldValue, newValue) -> {
+                    loggedInUsername = null;
+                    loggedInLibrary = null;
+                }
+        );
+
+        libraryBox.valueProperty().addListener(
+                (obs, oldValue, newValue) -> {
+                    loggedInUsername = null;
+                    loggedInLibrary = null;
+                }
+        );
 
         titleField.setPromptText("Book title");
         authorField.setPromptText("Author");
@@ -324,7 +338,56 @@ public class ClientApplication extends Application {
                 "Connected to RabbitMQ successfully.\n\n"
         );
     }
+    private void handleResponse(LibraryMessage response) {
 
+        Map<String, Object> payload = response.payload();
+
+        if (response.type() == MessageType.LOGIN_RESPONSE) {
+
+            loggedInUsername = null;
+            loggedInLibrary = null;
+
+            if (payload.get("users") instanceof List<?> users
+                    && !users.isEmpty()
+                    && payload.get("libraryId") instanceof Number id
+                    && usernameField.getText().equals(
+                    payload.get("username"))
+                    && libraryBox.getValue().equals(id.intValue())) {
+
+                loggedInUsername =
+                        payload.get("username").toString();
+
+                loggedInLibrary = id.intValue();
+            }
+        }
+
+        if (response.type() == MessageType.NOTIFICATION
+                && Boolean.TRUE.equals(payload.get("push"))) {
+
+            if (loggedInUsername == null
+                    || loggedInLibrary == null
+                    || !loggedInUsername.equals(
+                    payload.get("username"))
+                    || !(payload.get("libraryId") instanceof Number id)
+                    || loggedInLibrary.intValue() != id.intValue()) {
+
+                return;
+            }
+
+            outputArea.appendText(
+                    "\nNEW NOTIFICATION\n"
+                            + payload.get("message")
+                            + "\n\n"
+            );
+
+            return;
+        }
+
+        outputArea.appendText(
+                response.type() + "\n"
+                        + payload + "\n\n"
+        );
+    }
     private void send(
             MessageType type,
             Map<String, Object> payload) {

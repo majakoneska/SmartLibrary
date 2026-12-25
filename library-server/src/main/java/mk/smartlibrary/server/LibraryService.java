@@ -5,14 +5,33 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import java.util.List;
 import java.util.Map;
+import org.springframework.context.ApplicationEventPublisher;
 
 @Service
 public class LibraryService {
 
     private final JdbcTemplate jdbc;
+    private final ApplicationEventPublisher eventPublisher;
 
-    public LibraryService(JdbcTemplate jdbc) {
+    public LibraryService(
+            JdbcTemplate jdbc,
+            ApplicationEventPublisher eventPublisher) {
+
         this.jdbc = jdbc;
+        this.eventPublisher = eventPublisher;
+    }
+    private void createNotification(
+            String username, String message) {
+
+        jdbc.update("""
+            INSERT INTO notifications
+            (username, message)
+            VALUES (?, ?)
+            """, username, message);
+
+        eventPublisher.publishEvent(
+                new NotificationEvent(username, message)
+        );
     }
 
     // SEARCH BOOKS
@@ -174,12 +193,12 @@ public class LibraryService {
             long copyId, String username) {
 
         List<Long> books = jdbc.queryForList("""
-                SELECT book_id
-                FROM book_copies
-                WHERE id = ?
-                  AND status = 'BORROWED'
-                FOR UPDATE
-                """, Long.class, copyId);
+            SELECT book_id
+            FROM book_copies
+            WHERE id = ?
+              AND status = 'BORROWED'
+            FOR UPDATE
+            """, Long.class, copyId);
 
         if (books.isEmpty()) {
             return Map.of(
@@ -188,14 +207,16 @@ public class LibraryService {
             );
         }
 
+        long bookId = books.getFirst();
+
         int updated = jdbc.update("""
-                UPDATE loans
-                SET status = 'RETURNED',
-                    returned_at = CURRENT_TIMESTAMP
-                WHERE copy_id = ?
-                  AND username = ?
-                  AND status = 'ACTIVE'
-                """, copyId, username);
+            UPDATE loans
+            SET status = 'RETURNED',
+                returned_at = CURRENT_TIMESTAMP
+            WHERE copy_id = ?
+              AND username = ?
+              AND status = 'ACTIVE'
+            """, copyId, username);
 
         if (updated == 0) {
             return Map.of(
@@ -204,30 +225,75 @@ public class LibraryService {
             );
         }
 
-        jdbc.update("""
+        // Synchronize with waiting list registration
+        jdbc.queryForObject("""
+            SELECT id
+            FROM books
+            WHERE id = ?
+            FOR UPDATE
+            """, Long.class, bookId);
+
+        // Select the first waiting user - FIFO
+        List<Map<String, Object>> waitingUsers =
+                jdbc.queryForList("""
+                    SELECT id, username
+                    FROM waiting_list
+                    WHERE book_id = ?
+                      AND status = 'WAITING'
+                    ORDER BY created_at, id
+                    LIMIT 1
+                    FOR UPDATE
+                    """, bookId);
+
+        // No users are waiting
+        if (waitingUsers.isEmpty()) {
+
+            jdbc.update("""
                 UPDATE book_copies
                 SET status = 'AVAILABLE'
                 WHERE id = ?
                 """, copyId);
 
-        long bookId = books.getFirst();
-
-        List<String> waitingUsers = jdbc.queryForList("""
-                SELECT username
-                FROM waiting_list
-                WHERE book_id = ?
-                  AND status = 'WAITING'
-                ORDER BY created_at, id
-                """, String.class, bookId);
-
-        for (String waitingUser : waitingUsers) {
-            jdbc.update("""
-                    INSERT INTO notifications
-                    (username, message)
-                    VALUES (?, ?)
-                    """, waitingUser,
-                    "A book you are waiting for is available.");
+            return Map.of(
+                    "success", true,
+                    "message", "Book returned successfully"
+            );
         }
+
+        // Reserve the copy for the first waiting user
+        Map<String, Object> waitingEntry =
+                waitingUsers.getFirst();
+
+        long waitingId =
+                ((Number) waitingEntry.get("id")).longValue();
+
+        String waitingUser =
+                waitingEntry.get("username").toString();
+
+        jdbc.update("""
+            UPDATE book_copies
+            SET status = 'RESERVED'
+            WHERE id = ?
+            """, copyId);
+
+        jdbc.update("""
+            INSERT INTO reservations
+            (copy_id, username, status)
+            VALUES (?, ?, 'ACTIVE')
+            """, copyId, waitingUser);
+
+        jdbc.update("""
+            UPDATE waiting_list
+            SET status = 'FULFILLED'
+            WHERE id = ?
+            """, waitingId);
+
+        // Notify the waiting user
+        createNotification(
+                waitingUser,
+                "A book you were waiting for is now reserved "
+                        + "for you. Copy ID: " + copyId
+        );
 
         return Map.of(
                 "success", true,
@@ -240,11 +306,72 @@ public class LibraryService {
     public Map<String, Object> joinWaitingList(
             long bookId, String username) {
 
-        jdbc.update("""
-                INSERT INTO waiting_list
-                (book_id, username, status)
-                VALUES (?, ?, 'WAITING')
-                """, bookId, username);
+        Boolean userExists = jdbc.queryForObject("""
+            SELECT EXISTS (
+                SELECT 1 FROM users
+                WHERE username = ?
+            )
+            """, Boolean.class, username);
+
+        if (!Boolean.TRUE.equals(userExists)) {
+            return Map.of(
+                    "success", false,
+                    "message", "User not found"
+            );
+        }
+
+        List<Long> books = jdbc.queryForList("""
+            SELECT id
+            FROM books
+            WHERE id = ?
+            FOR UPDATE
+            """, Long.class, bookId);
+
+        if (books.isEmpty()) {
+            return Map.of(
+                    "success", false,
+                    "message", "Book not found"
+            );
+        }
+
+        Boolean alreadyWaiting = jdbc.queryForObject("""
+            SELECT EXISTS (
+                SELECT 1 FROM waiting_list
+                WHERE book_id = ?
+                  AND username = ?
+                  AND status = 'WAITING'
+            )
+            """, Boolean.class, bookId, username);
+
+        if (Boolean.TRUE.equals(alreadyWaiting)) {
+            return Map.of(
+                    "success", false,
+                    "message", "You are already on the waiting list"
+            );
+        }
+
+        if (isBookAvailable(bookId)) {
+            return Map.of(
+                    "success", false,
+                    "message", "Book is available. Please reserve it."
+            );
+        }
+
+        int inserted = jdbc.update("""
+            INSERT INTO waiting_list
+            (book_id, username, status)
+            VALUES (?, ?, 'WAITING')
+            ON CONFLICT (book_id, username)
+            WHERE status = 'WAITING'
+            DO NOTHING
+            """, bookId, username);
+
+        if (inserted == 0) {
+            return Map.of(
+                    "success", false,
+                    "message", "You are already on the waiting list"
+            );
+        }
 
         return Map.of(
                 "success", true,
@@ -670,17 +797,12 @@ public class LibraryService {
             """, newCopyId, requestId);
 
         // Notify the user
-        jdbc.update("""
-            INSERT INTO notifications
-            (username, message)
-            VALUES (?, ?)
-            """,
+        createNotification(
                 username,
                 "Your transferred book has arrived. "
                         + "You can pick it up. Copy ID: "
                         + newCopyId
         );
-
         return Map.of(
                 "success", true,
                 "status", "COMPLETED",
@@ -695,12 +817,36 @@ public class LibraryService {
             String status,
             Long sourceCopyId) {
 
-        jdbc.update("""
-            UPDATE transfers
-            SET status = ?, source_copy_id = ?
-            WHERE request_id = ?
-              AND status = 'PENDING'
-            """, status, sourceCopyId, requestId);
+        List<Map<String, Object>> updated =
+                jdbc.queryForList("""
+                    UPDATE transfers
+                    SET status = ?, source_copy_id = ?
+                    WHERE request_id = ?
+                      AND status = 'PENDING'
+                    RETURNING username, book_id
+                    """,
+                        status,
+                        sourceCopyId,
+                        requestId
+                );
+
+        if ("REJECTED".equals(status) && !updated.isEmpty()) {
+
+            Map<String, Object> transfer = updated.getFirst();
+
+            String username =
+                    transfer.get("username").toString();
+
+            long bookId =
+                    ((Number) transfer.get("book_id")).longValue();
+
+            createNotification(
+                    username,
+                    "Book ID " + bookId
+                            + " is unavailable in both libraries. "
+                            + "You can join the waiting list."
+            );
+        }
     }
     // UPDATE TRANSFER STATUS
     @Transactional

@@ -103,3 +103,25 @@ ALTER TABLE transfers
 CREATE UNIQUE INDEX IF NOT EXISTS unique_received_transfer_copy
     ON transfers(received_copy_id)
     WHERE received_copy_id IS NOT NULL;
+-- CANCEL DUPLICATE WAITING LIST ENTRIES
+WITH ranked_entries AS (
+    SELECT id,
+           ROW_NUMBER() OVER (
+               PARTITION BY book_id, username
+               ORDER BY created_at, id
+           ) AS position
+FROM waiting_list
+WHERE status = 'WAITING'
+    )
+UPDATE waiting_list
+SET status = 'CANCELLED'
+WHERE id IN (
+    SELECT id
+    FROM ranked_entries
+    WHERE position > 1
+);
+
+-- PREVENT DUPLICATE ACTIVE WAITING LIST ENTRIES
+CREATE UNIQUE INDEX IF NOT EXISTS unique_active_waiting
+    ON waiting_list(book_id, username)
+    WHERE status = 'WAITING';
